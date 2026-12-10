@@ -491,7 +491,7 @@ impl Editor {
 
             if !bracket_inserted
                 && let Some(on_type_format_task) =
-                    this.trigger_on_type_formatting(text.to_string(), window, cx)
+                    this.trigger_on_type_formatting(text.to_string(), cx)
             {
                 on_type_format_task.detach_and_log_err(cx);
             }
@@ -785,7 +785,7 @@ impl Editor {
                 window,
                 cx,
             );
-            if let Some(task) = this.trigger_on_type_formatting("\n".to_owned(), window, cx) {
+            if let Some(task) = this.trigger_on_type_formatting("\n".to_owned(), cx) {
                 task.detach_and_log_err(cx);
             }
         });
@@ -854,7 +854,7 @@ impl Editor {
                 }
             }
             editor.edit(indent_edits, cx);
-            if let Some(format) = editor.trigger_on_type_formatting("\n".to_owned(), window, cx) {
+            if let Some(format) = editor.trigger_on_type_formatting("\n".to_owned(), cx) {
                 format.detach_and_log_err(cx);
             }
         });
@@ -938,7 +938,7 @@ impl Editor {
                 }
             }
             editor.edit(indent_edits, cx);
-            if let Some(format) = editor.trigger_on_type_formatting("\n".to_owned(), window, cx) {
+            if let Some(format) = editor.trigger_on_type_formatting("\n".to_owned(), cx) {
                 format.detach_and_log_err(cx);
             }
         });

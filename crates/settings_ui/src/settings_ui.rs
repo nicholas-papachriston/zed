@@ -840,12 +840,31 @@ pub fn open_skill_creator(
     });
 }
 
+type SettingsOpenRequest = (
+    Option<WindowHandle<MultiWorkspace>>,
+    Box<dyn FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>)>,
+);
+
+#[derive(Default)]
+struct PendingSettingsOpen {
+    requests: Vec<SettingsOpenRequest>,
+}
+
+impl Global for PendingSettingsOpen {}
+
 fn open_settings_editor_with(
     workspace_handle: Option<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
     callback: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
 ) {
     telemetry::event!("Settings Viewed");
+
+    if cx.has_global::<PendingSettingsOpen>() {
+        cx.global_mut::<PendingSettingsOpen>()
+            .requests
+            .push((workspace_handle, Box::new(callback)));
+        return;
+    }
 
     let existing_window = cx
         .windows()
@@ -863,6 +882,8 @@ fn open_settings_editor_with(
             .ok();
         return;
     }
+
+    cx.set_global(PendingSettingsOpen::default());
 
     // We have to defer this to get the workspace off the stack.
     cx.defer(move |cx| {
@@ -886,7 +907,7 @@ fn open_settings_editor_with(
             },
         };
 
-        cx.open_window(
+        let open_window = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Zed — Settings".into()),
@@ -912,7 +933,7 @@ fn open_settings_editor_with(
                 display_id,
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let settings_window =
                     cx.new(|cx| SettingsWindow::new(workspace_handle, window, cx));
                 settings_window.update(cx, |settings_window, cx| {
@@ -921,8 +942,34 @@ fn open_settings_editor_with(
 
                 settings_window
             },
-        )
-        .log_err();
+        );
+        cx.spawn(async move |cx| {
+            let result = async {
+                let settings_window = open_window.await?;
+                loop {
+                    let requests = cx.update(|cx| {
+                        std::mem::take(&mut cx.global_mut::<PendingSettingsOpen>().requests)
+                    });
+                    if requests.is_empty() {
+                        break;
+                    }
+                    for (workspace_handle, callback) in requests {
+                        settings_window.update(cx, |settings_window, window, cx| {
+                            settings_window.original_window = workspace_handle;
+                            window.activate_window();
+                            callback(settings_window, window, cx);
+                        })?;
+                    }
+                }
+                anyhow::Ok(())
+            }
+            .await;
+            cx.update(|cx| {
+                cx.remove_global::<PendingSettingsOpen>();
+            });
+            result
+        })
+        .detach_and_log_err(cx);
     });
 }
 
@@ -4499,48 +4546,6 @@ impl SettingsWindow {
         false
     }
 
-    /// Navigate to a setting by its json_path.
-    /// Clears the sub-page stack and scrolls to the setting item.
-    /// Returns true if the setting was found, false otherwise.
-    pub fn navigate_to_setting(
-        &mut self,
-        json_path: &str,
-        window: &mut Window,
-        cx: &mut Context<SettingsWindow>,
-    ) -> bool {
-        self.sub_page_stack.clear();
-
-        for (page_index, page) in self.pages.iter().enumerate() {
-            for (item_index, item) in page.items.iter().enumerate() {
-                let item_json_path = match item {
-                    SettingsPageItem::SettingItem(setting_item) => setting_item.field.json_path(),
-                    SettingsPageItem::DynamicItem(dynamic_item) => {
-                        dynamic_item.discriminant.field.json_path()
-                    }
-                    _ => None,
-                };
-                if item_json_path == Some(json_path) {
-                    if let Some(navbar_entry_index) = self
-                        .navbar_entries
-                        .iter()
-                        .position(|e| e.page_index == page_index && e.is_root)
-                    {
-                        self.open_and_scroll_to_navbar_entry(
-                            navbar_entry_index,
-                            None,
-                            false,
-                            window,
-                            cx,
-                        );
-                        self.scroll_to_content_item(item_index, window, cx);
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-
     pub(crate) fn pop_sub_page(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
         self.regex_validation_error = None;
         self.sandbox_host_validation_error = None;
@@ -6641,7 +6646,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6667,7 +6672,7 @@ pub mod test {
         let project2 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6812,7 +6817,7 @@ pub mod test {
         let project1 = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6862,7 +6867,7 @@ pub mod test {
         let project2 = cx.update(|_, cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -6989,7 +6994,7 @@ pub mod test {
         let project = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -7489,7 +7494,7 @@ pub mod test {
         let project = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
@@ -7581,7 +7586,7 @@ pub mod test {
         let project = cx.update(|cx| {
             Project::local(
                 app_state.client.clone(),
-                app_state.node_runtime.clone(),
+                app_state.managed_resources.clone(),
                 app_state.user_store.clone(),
                 app_state.languages.clone(),
                 app_state.fs.clone(),
