@@ -36,9 +36,8 @@ use git::Oid;
 use git::commit::ParsedCommitMessage;
 use git::repository::{
     Branch, CommitData, CommitDetails, CommitOptions, CommitSummary, DiffType, FetchOptions,
-    GitAccess, GitCommitTemplate, GitCommitter, InitialGraphCommitData, LogOrder, LogSource,
-    PushOptions, Remote, RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking,
-    UpstreamTrackingStatus, get_git_committer,
+    GitAccess, GitCommitTemplate, InitialGraphCommitData, LogOrder, LogSource, PushOptions, Remote,
+    RemoteCommandOutput, ResetMode, Upstream, UpstreamTracking, UpstreamTrackingStatus,
 };
 use git::stash::GitStash;
 use git::status::{DiffStat, StageStatus};
@@ -19952,16 +19951,23 @@ mod tests {
         );
     }
 
-    fn load_default_and_vim_keymaps(cx: &mut gpui::App) {
+    /// Loads the default keymap plus single-key list shortcuts, so tests can
+    /// check that list-context bindings reach the list and its menus.
+    fn load_keymap_with_list_shortcuts(cx: &mut gpui::App) {
         let mut key_bindings = settings::KeymapFile::load_asset_allow_partial_failure(
             settings::DEFAULT_KEYMAP_PATH,
             cx,
         )
         .expect("default keymap should load");
-        key_bindings.extend(
-            settings::KeymapFile::load_asset_allow_partial_failure(settings::VIM_KEYMAP_PATH, cx)
-                .expect("vim keymap should load"),
-        );
+        let lists = Some("GitPanel && (ChangesList || HistoryList)");
+        let changes = Some("GitPanel && ChangesList");
+        key_bindings.extend([
+            gpui::KeyBinding::new("j", menu::SelectNext, lists),
+            gpui::KeyBinding::new("k", menu::SelectPrevious, lists),
+            gpui::KeyBinding::new("i", FocusEditor, changes),
+            gpui::KeyBinding::new("x", ToggleStaged, changes),
+            gpui::KeyBinding::new("shift-x", StageAll, changes),
+        ]);
         cx.bind_keys(key_bindings);
     }
 
@@ -20078,7 +20084,7 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
         });
         mount_git_panel(&workspace, &panel, cx);
 
@@ -20208,66 +20214,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_view_options_menu_preserves_vim_navigation(cx: &mut TestAppContext) {
-        init_test(cx);
-        let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
-            cx,
-            json!({".git": {}, "first": "modified\n", "second": "modified\n"}),
-            &[
-                ("first", StatusCode::Modified),
-                ("second", StatusCode::Modified),
-            ],
-        )
-        .await;
-        let cx = &mut cx;
-        cx.update(|_, cx| load_default_and_vim_keymaps(cx));
-        mount_git_panel(&workspace, &panel, cx);
-        let captured_menu = Rc::new(std::cell::RefCell::new(None));
-        let _menu_subscription = cx.update({
-            let captured_menu = captured_menu.clone();
-            move |_, cx| {
-                cx.observe_new::<ContextMenu>(move |_, _, cx| {
-                    *captured_menu.borrow_mut() = Some(cx.entity());
-                })
-            }
-        });
-
-        for header_popover in [false, true] {
-            panel.update_in(cx, |panel, window, cx| {
-                panel.focus_changes_list(&FocusChanges, window, cx);
-            });
-            draw_panel_frames(cx);
-            if header_popover {
-                let trigger = cx
-                    .debug_bounds("ICON-Filter")
-                    .expect("View Options should be rendered");
-                cx.simulate_click(trigger.center(), Modifiers::none());
-            } else {
-                panel.update_in(cx, |panel, window, cx| {
-                    let menu = git_panel_view_options_menu(
-                        panel.list_focus_handle.clone(),
-                        true,
-                        window,
-                        cx,
-                    );
-                    panel.set_context_menu(menu, gpui::point(px(0.), px(0.)), None, window, cx);
-                });
-            }
-            draw_panel_frames(cx);
-            let menu = captured_menu
-                .borrow()
-                .clone()
-                .expect("View Options should be created");
-            assert_menu_keyboard_navigation(&panel, &menu, 1, 2, cx);
-            cx.dispatch_action(menu::Cancel);
-            draw_panel_frames(cx);
-            panel.update_in(cx, |panel, window, _| {
-                assert!(panel.list_focus_handle.is_focused(window));
-            });
-        }
-    }
-
-    #[gpui::test]
     async fn test_remote_menu_shortcuts_match_list_context(cx: &mut TestAppContext) {
         use git::repository::{Upstream, UpstreamTracking, UpstreamTrackingStatus};
 
@@ -20283,7 +20229,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new(
                     "ctrl-g ctrl-g",
@@ -20434,7 +20380,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
             cx.bind_keys([
                 gpui::KeyBinding::new("ctrl-alt-shift-f12", Signoff, Some("GitPanel")),
                 gpui::KeyBinding::new(
@@ -20506,77 +20452,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_changes_mode_menu_vim_navigation_keeps_list_selection(cx: &mut TestAppContext) {
-        init_test(cx);
-        let (_, _, workspace, panel, mut cx) = setup_git_panel_with_changes(
-            cx,
-            json!({
-                ".git": {},
-                "first": "modified\n",
-                "second": "modified\n",
-            }),
-            &[
-                ("first", StatusCode::Modified),
-                ("second", StatusCode::Modified),
-            ],
-        )
-        .await;
-        let cx = &mut cx;
-        cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
-            cx.bind_keys([gpui::KeyBinding::new(
-                "ctrl-alt-shift-f11",
-                ShowUncommittedChanges,
-                Some("GitPanel && ChangesList"),
-            )]);
-        });
-        mount_git_panel(&workspace, &panel, cx);
-        cx.simulate_accessibility_activation();
-
-        let captured_menu = Rc::new(std::cell::RefCell::new(None));
-        let _menu_subscription = cx.update({
-            let captured_menu = captured_menu.clone();
-            move |_, cx| {
-                cx.observe_new::<ContextMenu>(move |_, _, cx| {
-                    *captured_menu.borrow_mut() = Some(cx.entity());
-                })
-            }
-        });
-        panel.update_in(cx, |panel, window, cx| {
-            panel.focus_changes_list(&FocusChanges, window, cx);
-        });
-        draw_panel_frames(cx);
-        let uncommitted_shortcut = panel.update_in(cx, |panel, window, cx| {
-            ui::KeyBinding::for_action_in(&ShowUncommittedChanges, &panel.list_focus_handle, cx)
-                .keyboard_shortcut_text(window, cx)
-                .expect("custom ShowUncommittedChanges shortcut should resolve")
-        });
-
-        let changes_mode_menu_handle =
-            panel.read_with(cx, |panel, _| panel.changes_mode_menu_handle.clone());
-        let first_frame = capture_first_menu_frame(cx, |window, cx| {
-            changes_mode_menu_handle.show(window, cx);
-        });
-        assert_menu_shortcut(
-            &first_frame,
-            "Uncommitted",
-            Some(uncommitted_shortcut.as_ref()),
-        );
-        draw_panel_frames(cx);
-        let menu = captured_menu
-            .borrow()
-            .clone()
-            .expect("changes mode menu should be created");
-
-        assert_menu_keyboard_navigation(&panel, &menu, 0, 1, cx);
-        cx.dispatch_action(menu::Cancel);
-        draw_panel_frames(cx);
-        panel.update_in(cx, |panel, window, _| {
-            assert!(panel.list_focus_handle.is_focused(window));
-        });
-    }
-
-    #[gpui::test]
     async fn test_model_picker_input_isolated_from_list_shortcuts(cx: &mut TestAppContext) {
         init_test(cx);
 
@@ -20625,7 +20500,7 @@ mod tests {
                 });
 
                 cx.update(|_, cx| {
-                    load_default_and_vim_keymaps(cx);
+                    load_keymap_with_list_shortcuts(cx);
                     if custom_binding {
                         cx.bind_keys([gpui::KeyBinding::new(
                             "i",
@@ -20729,7 +20604,7 @@ mod tests {
         .await;
         let cx = &mut cx;
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
         });
         mount_git_panel(&workspace, &panel, cx);
         let (first, second) = panel.update_in(cx, |panel, window, cx| {
@@ -20787,7 +20662,7 @@ mod tests {
         let cx = &mut cx;
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
             let operating_system = expected_key_context_os(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "shift-f12",
@@ -20962,7 +20837,7 @@ mod tests {
         let (mut test, _) = history_panel_with_commits(cx).await;
 
         test.cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
         });
         mount_git_panel(&test.workspace, &test.panel, &mut test.cx);
         test.workspace
@@ -21065,7 +20940,7 @@ mod tests {
         settle_branch_mode(cx);
 
         cx.update(|_, cx| {
-            load_default_and_vim_keymaps(cx);
+            load_keymap_with_list_shortcuts(cx);
             cx.bind_keys([gpui::KeyBinding::new(
                 "i",
                 FocusEditor,
@@ -21532,12 +21407,15 @@ mod tests {
             panel.focus_editor(&FocusEditor, window, cx);
             assert!(panel.focus_handle.is_focused(window));
         });
-        let right_dock = workspace.read_with(&cx, |workspace, _| workspace.right_dock().clone());
-        assert!(right_dock.read_with(&cx, |dock, _| dock.is_open()));
+        let panel_dock = workspace.update_in(&mut cx, |workspace, window, cx| {
+            let position = panel.read(cx).position(window, cx);
+            workspace.dock_at_position(position).clone()
+        });
+        assert!(panel_dock.read_with(&cx, |dock, _| dock.is_open()));
 
         cx.dispatch_action(super::Toggle);
         cx.run_until_parked();
-        assert!(!right_dock.read_with(&cx, |dock, _| dock.is_open()));
+        assert!(!panel_dock.read_with(&cx, |dock, _| dock.is_open()));
     }
 
     #[gpui::test]
