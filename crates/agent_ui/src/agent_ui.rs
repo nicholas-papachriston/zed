@@ -42,8 +42,8 @@ use editor::{Editor, scroll::Autoscroll};
 use feature_flags::FeatureFlagAppExt as _;
 use fs::Fs;
 use gpui::{
-    Action, App, Context, Entity, ImageSource, ReadGlobal as _, Resource, SharedString, SharedUri,
-    TaskExt, Window, actions,
+    Action, App, AppContext as _, Context, Entity, ImageSource, ReadGlobal as _, Resource,
+    SharedString, SharedUri, TaskExt, Window, actions,
 };
 use language::LanguageRegistry;
 use language_model::{LanguageModelId, LanguageModelProviderId, LanguageModelRegistry};
@@ -580,12 +580,20 @@ pub enum AgentInitialContent {
         blocks: Vec<acp_v2::ContentBlock>,
         auto_submit: bool,
     },
-    FromExternalSource(ExternalSourcePrompt),
+    FromExternalSource {
+        blocks: Vec<acp_v2::ContentBlock>,
+        needs_review: bool,
+    },
 }
 
 impl From<ExternalSourcePrompt> for AgentInitialContent {
     fn from(prompt: ExternalSourcePrompt) -> Self {
-        Self::FromExternalSource(prompt)
+        Self::FromExternalSource {
+            blocks: vec![acp_v2::ContentBlock::Text(acp_v2::TextContent::new(
+                prompt.into_string(),
+            ))],
+            needs_review: true,
+        }
     }
 }
 
@@ -624,7 +632,10 @@ pub(crate) fn humanize_token_count(count: u64) -> String {
                 format!("{}.{}M", millions, hundred_thousands)
             }
         }
-        10_000_000.. => format!("{}M", (count + 500_000) / 1_000_000),
+        10_000_000.. => {
+            let millions = count / 1_000_000 + u64::from(count % 1_000_000 >= 500_000);
+            format!("{millions}M")
+        }
     }
 }
 
@@ -686,7 +697,7 @@ pub fn init(
                     });
                     workspace.activate_item(&existing, true, true, window, cx);
                 } else {
-                    let registry_page = AgentRegistryPage::new(workspace, window, cx);
+                    let registry_page = cx.new(|cx| AgentRegistryPage::new(window, cx));
                     workspace.add_item_to_active_pane(
                         Box::new(registry_page),
                         None,
