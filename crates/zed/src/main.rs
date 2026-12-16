@@ -2175,7 +2175,9 @@ fn load_embedded_fonts(cx: &App) {
             let asset_source = asset_source.clone();
             executor.spawn(async move { asset_source.load(&font_path).unwrap().unwrap() })
         });
-    let embedded_fonts = cx.foreground_executor().block_on(future::join_all(tasks));
+    let embedded_fonts = cx
+        .foreground_executor()
+        .block_on(futures::future::join_all(tasks));
     cx.text_system().add_fonts(embedded_fonts).unwrap();
 }
 
